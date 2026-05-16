@@ -1,5 +1,5 @@
 ﻿import {Buffer} from 'buffer';
-import {BleManager, Device, Subscription} from 'react-native-ble-plx';
+import {BleManager, Device, ScanMode, Subscription} from 'react-native-ble-plx';
 import type {DeviceInfo} from '@/types';
 import type {BleUartProfile, BluetoothAdapter} from '@/bluetooth/types';
 
@@ -44,7 +44,8 @@ export class BleUartAdapter implements BluetoothAdapter {
     }
 
     // 固件广播里不一定带 FD00 服务 UUID，所以这里广泛扫描，再由 store 按 M80/M90/D9000 名称过滤。
-    this.manager.startDeviceScan(null, {allowDuplicates: false}, (error, device) => {
+    // Android 前台搜索使用低延迟模式，能更快收到附近设备广播；不加 UUID 过滤，避免固件未广播 FD00 时搜不到。
+    this.manager.startDeviceScan(null, {allowDuplicates: false, scanMode: ScanMode.LowLatency}, (error, device) => {
       if (error) {
         onError?.(error.message || '蓝牙搜索失败');
         return;

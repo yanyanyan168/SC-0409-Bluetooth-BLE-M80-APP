@@ -22,7 +22,7 @@ export const I18N = {
     tabs: { connection: '设备连接', test: '实时测试', records: '历史记录', settings: '系统设置' },
     settings: { unit: '显示单位', language: '语言设置', desc: '实现说明', desc1: '应用通过 BLE 串口透传接收设备数据。', desc2: '测试流程由设备端控制，应用只显示进度并保存结果。' },
     records: { title: '最近记录', all: '全部记录', empty: '暂无测试记录', time: '时间：', export: '导出记录', clear: '清空', success: '导出完成', msg: 'CSV 内容已生成。' },
-    bt: { unconnected: '未连接', scanning: '搜索中', connected: '已连接', disconnect: '点击断开连接', connecting: '连接中', title: '选择设备', close: '关闭', empty: '未发现可连接设备', rssi: '信号', searching: '正在搜索设备', retry: '重新搜索', timeout: '未搜索到设备，请确认设备已开机、手机定位已开启，并靠近设备重试。' },
+    bt: { unconnected: '未连接', scanning: '搜索中', connected: '已连接', disconnect: '点击断开连接', connecting: '连接中', title: '选择设备', close: '关闭', empty: '未发现可连接设备', rssi: '信号', searching: '正在搜索设备', retry: '重新搜索', timeout: '未搜索到设备，请确认设备已开机、手机定位已开启，并靠近设备重试。', targetTitle: '可连接设备', nearbyTitle: '附近其它设备', nearbyHint: '仅用于确认手机正在扫描，请连接 M80 / M90 / D9000。', unknownDevice: '未知设备' },
     sync: { btn: '同步时间', loading: '同步中...', success: '同步完成', failed: '同步失败', connectFirst: '请先连接设备' },
     actions: { settings: '设置', back: '返回' }
   },
@@ -31,7 +31,7 @@ export const I18N = {
     tabs: { connection: 'Connect', test: 'Test', records: 'Records', settings: 'Settings' },
     settings: { unit: 'Display Unit', language: 'Language', desc: 'Information', desc1: 'The app receives device data through BLE UART passthrough.', desc2: 'The device controls the test flow; the app displays progress and saves results.' },
     records: { title: 'Recent Records', all: 'All Records', empty: 'No records yet', time: 'Time: ', export: 'Export', clear: 'Clear', success: 'Export Ready', msg: 'CSV content has been generated.' },
-    bt: { unconnected: 'Disconnected', scanning: 'Scanning', connected: 'Connected', disconnect: 'Tap to disconnect', connecting: 'Connecting', title: 'Select Device', close: 'Close', empty: 'No supported devices found', rssi: 'RSSI', searching: 'Searching devices', retry: 'Scan again', timeout: 'No device found. Turn on Bluetooth/location, power on the device, and try again nearby.' },
+    bt: { unconnected: 'Disconnected', scanning: 'Scanning', connected: 'Connected', disconnect: 'Tap to disconnect', connecting: 'Connecting', title: 'Select Device', close: 'Close', empty: 'No supported devices found', rssi: 'RSSI', searching: 'Searching devices', retry: 'Scan again', timeout: 'No device found. Turn on Bluetooth/location, power on the device, and try again nearby.', targetTitle: 'Connectable devices', nearbyTitle: 'Other nearby devices', nearbyHint: 'For scan feedback only. Please connect M80 / M90 / D9000.', unknownDevice: 'Unknown device' },
     sync: { btn: 'Sync Time', loading: 'Syncing...', success: 'Success', failed: 'Failed', connectFirst: 'Please connect device first' },
     actions: { settings: 'Settings', back: 'Back' }
   }
@@ -41,6 +41,7 @@ interface AppState {
   unit: UnitType;
   language: AppLanguage;
   devices: DeviceInfo[];
+  nearbyDevices: DeviceInfo[]; // 附近其它 BLE 设备：只用于证明手机正在扫描，不允许点击连接
   scanning: boolean;
   scanMessage: string | null;
   connectedDevice: DeviceInfo | null;
@@ -201,9 +202,12 @@ function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => 
           analyzingStartedAt = Date.now();
           hasShownAnalyzingInCycle = true;
         }
+        const shouldKeepAnalyzing = hasShownAnalyzingInCycle && frame.state !== 0x01 && !isTerminalState;
+        const displayState: DisplayStateCode = shouldKeepAnalyzing ? 0x03 : frame.state;
 
         set({
-          progressState: shouldFillAnalyzing ? 0x03 : frame.state,
+          // 同一轮一旦进入“分析中”，后续 100% 进度帧不能再把文字覆盖回“吹气中”。
+          progressState: displayState,
           progressPercent: frame.state === 0x01 ? 0 : frame.percent,
           latestRawResult: null,
           latestDisplayValue: '--',
@@ -274,6 +278,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   unit: 'mg/100mL',
   language: 'zh',
   devices: [],
+  nearbyDevices: [],
   scanning: false,
   scanMessage: null,
   connectedDevice: null,
@@ -307,6 +312,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         connectionState: 'idle',
         scanning: false,
         scanMessage: null,
+        nearbyDevices: [],
         progressState: 0x00,
         progressPercent: 0,
         latestRawResult: null,
@@ -326,16 +332,27 @@ export const useAppStore = create<AppState>((set, get) => ({
       throw new Error('Bluetooth permission denied');
     }
 
-    set({scanning: true, scanMessage: null, connectionState: 'scanning', devices: []});
+    set({scanning: true, scanMessage: null, connectionState: 'scanning', devices: [], nearbyDevices: []});
     try {
       await adapter.startScan(device => {
         const displayName = device.name === 'Unknown' ? device.localName ?? device.name : device.name;
-        if (!isAllowedDeviceName(displayName) && !isAllowedDeviceName(device.localName)) return;
-        const current = get().devices;
-        if (current.some(item => item.id === device.id)) return;
-        set({devices: [...current, {...device, name: displayName}], scanMessage: null});
-        // 真机只需要看到目标设备即可操作，命中后立即停扫，避免弹窗继续转圈。
-        void get().stopScan();
+        const normalizedDevice = {...device, name: displayName};
+        if (isAllowedDeviceName(displayName) || isAllowedDeviceName(device.localName)) {
+          const current = get().devices;
+          if (current.some(item => item.id === device.id)) return;
+          set({devices: [...current, normalizedDevice], scanMessage: null});
+          // 命中目标后继续短暂搜索，让用户能看到列表稳定刷新；3 秒后自动停扫。
+          clearScanTimer();
+          scanTimer = setTimeout(() => {
+            void get().stopScan();
+          }, 3000);
+          return;
+        }
+
+        const currentNearby = get().nearbyDevices;
+        if (currentNearby.some(item => item.id === device.id)) return;
+        // 其它设备只展示少量，帮助用户确认“手机正在扫描”，避免列表被耳机/手环刷屏。
+        set({nearbyDevices: [...currentNearby, normalizedDevice].slice(0, 5)});
       }, message => {
         set({scanMessage: message});
       });
@@ -386,6 +403,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({
       connectedDevice: null,
       connectionState: 'idle',
+      nearbyDevices: [],
       progressState: 0x00,
       progressPercent: 0,
       latestRawResult: null,
