@@ -1,0 +1,378 @@
+﻿// 应用全局状态管理 (使用 Zustand)
+import {PermissionsAndroid, Platform} from 'react-native';
+import {create} from 'zustand';
+import {BleUartAdapter} from '@/bluetooth/BleUartAdapter';
+import {FrameParser} from '@/protocol/frameParser';
+import {buildTimeSyncFrame} from '@/protocol/frames';
+import {isAllowedDeviceName} from '@/constants/devices';
+import {buildDisplayResult} from '@/utils/units';
+import {buildRecordsCsv, clearRecordsStorage, loadRecords, saveRecords} from '@/services/recordService';
+import type {DeviceInfo, LocalRecord, ProgressStateCode, ResultColor, TestRecord, UnitType} from '@/types';
+
+const adapter = new BleUartAdapter();
+const parser = new FrameParser();
+
+export type AppLanguage = 'zh' | 'en';
+export type SyncStatus = 'idle' | 'syncing' | 'success' | 'failed';
+
+// 全局多语言字典
+export const I18N = {
+  zh: {
+    appName: '酒精智检',
+    tabs: { connection: '设备连接', test: '实时测试', records: '历史记录', settings: '系统设置' },
+    settings: { unit: '显示单位', language: '语言设置', desc: '实现说明', desc1: '应用通过 BLE 串口透传接收设备数据。', desc2: '测试流程由设备端控制，应用只显示进度并保存结果。' },
+    records: { title: '最近记录', all: '全部记录', empty: '暂无测试记录', time: '时间：', export: '导出记录', clear: '清空', success: '导出完成', msg: 'CSV 内容已生成。' },
+    bt: { unconnected: '未连接', scanning: '搜索中', connected: '已连接', disconnect: '点击断开连接', connecting: '连接中', title: '选择设备', close: '关闭', empty: '未发现可连接设备', rssi: '信号', searching: '正在搜索设备', retry: '重新搜索', timeout: '未搜索到设备，请确认设备已开机、手机定位已开启，并靠近设备重试。' },
+    sync: { btn: '同步时间', loading: '同步中...', success: '同步完成', failed: '同步失败', connectFirst: '请先连接设备' },
+    actions: { settings: '设置', back: '返回' }
+  },
+  en: {
+    appName: 'AlcoSmart',
+    tabs: { connection: 'Connect', test: 'Test', records: 'Records', settings: 'Settings' },
+    settings: { unit: 'Display Unit', language: 'Language', desc: 'Information', desc1: 'The app receives device data through BLE UART passthrough.', desc2: 'The device controls the test flow; the app displays progress and saves results.' },
+    records: { title: 'Recent Records', all: 'All Records', empty: 'No records yet', time: 'Time: ', export: 'Export', clear: 'Clear', success: 'Export Ready', msg: 'CSV content has been generated.' },
+    bt: { unconnected: 'Disconnected', scanning: 'Scanning', connected: 'Connected', disconnect: 'Tap to disconnect', connecting: 'Connecting', title: 'Select Device', close: 'Close', empty: 'No supported devices found', rssi: 'RSSI', searching: 'Searching devices', retry: 'Scan again', timeout: 'No device found. Turn on Bluetooth/location, power on the device, and try again nearby.' },
+    sync: { btn: 'Sync Time', loading: 'Syncing...', success: 'Success', failed: 'Failed', connectFirst: 'Please connect device first' },
+    actions: { settings: 'Settings', back: 'Back' }
+  }
+};
+
+interface AppState {
+  unit: UnitType;
+  language: AppLanguage;
+  devices: DeviceInfo[];
+  scanning: boolean;
+  scanMessage: string | null;
+  connectedDevice: DeviceInfo | null;
+  connectionState: 'idle' | 'scanning' | 'connected';
+  progressState: ProgressStateCode;
+  progressPercent: number;
+  latestRawResult: number | null;
+  latestDisplayValue: string;
+  latestColor: ResultColor;
+  records: LocalRecord[];
+  recentRecords: TestRecord[]; // 主页显示的最近 5 条
+  syncStatus: SyncStatus;
+
+  boot: () => Promise<void>;
+  startScan: () => Promise<void>;
+  stopScan: () => Promise<void>;
+  connectDevice: (device: DeviceInfo) => Promise<void>;
+  disconnectDevice: () => Promise<void>;
+  syncTime: () => Promise<void>;
+  changeUnit: (unit: UnitType) => void;
+  setLanguage: (lang: AppLanguage) => void;
+  clearRecords: () => Promise<void>;
+  exportRecords: () => Promise<string>;
+}
+
+let syncTimer: NodeJS.Timeout | null = null;
+let scanTimer: NodeJS.Timeout | null = null;
+let resultResetTimer: NodeJS.Timeout | null = null;
+let pendingSync: {
+  promise: Promise<void>;
+  resolve: () => void;
+  reject: (error: Error) => void;
+} | null = null;
+
+async function ensureBlePermissions(): Promise<boolean> {
+  if (Platform.OS !== 'android') {
+    return true;
+  }
+
+  if (Platform.Version >= 31) {
+    const permissions = [
+      PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
+      PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
+      PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION,
+      PermissionsAndroid.PERMISSIONS.ACCESS_COARSE_LOCATION,
+    ];
+    const result = await PermissionsAndroid.requestMultiple(permissions);
+    return permissions.every(permission => result[permission] === PermissionsAndroid.RESULTS.GRANTED);
+  }
+
+  const permission = PermissionsAndroid.PERMISSIONS.ACCESS_FINE_LOCATION;
+  const result = await PermissionsAndroid.request(permission);
+  return result === PermissionsAndroid.RESULTS.GRANTED;
+}
+
+function clearSyncTimer(): void {
+  if (syncTimer) {
+    clearTimeout(syncTimer);
+    syncTimer = null;
+  }
+}
+
+function clearScanTimer(): void {
+  if (scanTimer) {
+    clearTimeout(scanTimer);
+    scanTimer = null;
+  }
+}
+
+function clearResultResetTimer(): void {
+  if (resultResetTimer) {
+    clearTimeout(resultResetTimer);
+    resultResetTimer = null;
+  }
+}
+
+function resetTestDisplay(set: (partial: Partial<AppState>) => void): void {
+  clearResultResetTimer();
+  set({
+    progressState: 0x01,
+    progressPercent: 0,
+    latestRawResult: null,
+    latestDisplayValue: '--',
+    latestColor: 'green',
+  });
+}
+
+function finishSyncSuccess(set: (partial: Partial<AppState>) => void): void {
+  clearSyncTimer();
+  pendingSync?.resolve();
+  pendingSync = null;
+  set({syncStatus: 'success'});
+  setTimeout(() => set({syncStatus: 'idle'}), 2000);
+}
+
+function finishSyncFailed(set: (partial: Partial<AppState>) => void, error: Error): void {
+  clearSyncTimer();
+  pendingSync?.reject(error);
+  pendingSync = null;
+  set({syncStatus: 'failed'});
+  setTimeout(() => set({syncStatus: 'idle'}), 2000);
+}
+
+function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => void): (chunk: Uint8Array) => void {
+  return (chunk: Uint8Array) => {
+    const frames = parser.push(chunk);
+    frames.forEach(frame => {
+      // 0x01 同步时间响应
+      if (frame.code === 0x01) {
+        finishSyncSuccess(set);
+      }
+
+      // 0x05 进度状态
+      if (frame.code === 0x05) {
+        clearResultResetTimer();
+        set({
+          progressState: frame.state,
+          progressPercent: frame.state === 0x01 ? 0 : frame.percent,
+          latestRawResult: null,
+          latestDisplayValue: '--',
+          latestColor: 'green',
+        });
+      }
+
+      // 0x04 测试结果
+      if (frame.code === 0x04) {
+        const state = get();
+        const now = Date.now();
+
+        // 去重：同值且 1500ms 内只记录一次
+        const last = state.recentRecords[0];
+        if (last && last.rawResult === frame.rawResult && (now - last.timestamp) < 1500) {
+          return;
+        }
+
+        const newRecord: TestRecord = {
+          id: `${now}`,
+          timestamp: now,
+          rawResult: frame.rawResult,
+          unitAtTest: state.unit,
+        };
+
+        const nextRecent = [newRecord, ...state.recentRecords].slice(0, 5);
+
+        // 同时保存到持久化记录中 (recordService)
+        const display = buildDisplayResult(frame.rawResult, state.unit);
+        const fullRecord: LocalRecord = {
+          id: `${now}`,
+          timestamp: new Date(now).toISOString(),
+          rawResult: frame.rawResult,
+          unit: state.unit,
+          valueText: display.valueText,
+          color: display.color,
+          deviceName: state.connectedDevice?.name ?? 'Unknown',
+        };
+        const nextFull = [fullRecord, ...state.records];
+        void saveRecords(nextFull);
+
+        set({
+          latestRawResult: frame.rawResult,
+          latestDisplayValue: display.valueText,
+          latestColor: display.color,
+          progressState: 0x05,
+          progressPercent: 100,
+          recentRecords: nextRecent,
+          records: nextFull
+        });
+
+        clearResultResetTimer();
+        resultResetTimer = setTimeout(() => {
+          resetTestDisplay(set);
+        }, 3000);
+      }
+    });
+  };
+}
+
+export const useAppStore = create<AppState>((set, get) => ({
+  unit: 'mg/100mL',
+  language: 'zh',
+  devices: [],
+  scanning: false,
+  scanMessage: null,
+  connectedDevice: null,
+  connectionState: 'idle',
+  progressState: 0x01,
+  progressPercent: 0,
+  latestRawResult: null,
+  latestDisplayValue: '--',
+  latestColor: 'green',
+  records: [],
+  recentRecords: [],
+  syncStatus: 'idle',
+
+  boot: async () => {
+    const records = await loadRecords();
+    set({records});
+    const receiver = bindReceiver(get, partial => set(partial));
+    adapter.setReceiveHandler(receiver);
+    adapter.setDisconnectHandler(() => {
+      parser.reset();
+      clearSyncTimer();
+      clearResultResetTimer();
+      pendingSync?.reject(new Error('BLE disconnected'));
+      pendingSync = null;
+      set({
+        connectedDevice: null,
+        connectionState: 'idle',
+        scanning: false,
+        scanMessage: null,
+        progressState: 0x01,
+        progressPercent: 0,
+        latestRawResult: null,
+        latestDisplayValue: '--',
+        latestColor: 'green',
+        syncStatus: 'idle',
+      });
+    });
+  },
+
+  startScan: async () => {
+    clearScanTimer();
+    const granted = await ensureBlePermissions();
+    if (!granted) {
+      set({scanning: false, scanMessage: '请允许蓝牙和定位权限后重试', connectionState: get().connectedDevice ? 'connected' : 'idle'});
+      throw new Error('Bluetooth permission denied');
+    }
+
+    set({scanning: true, scanMessage: null, connectionState: 'scanning', devices: []});
+    try {
+      await adapter.startScan(device => {
+        const displayName = device.name === 'Unknown' ? device.localName ?? device.name : device.name;
+        if (!isAllowedDeviceName(displayName) && !isAllowedDeviceName(device.localName)) return;
+        const current = get().devices;
+        if (current.some(item => item.id === device.id)) return;
+        set({devices: [...current, {...device, name: displayName}], scanMessage: null});
+      }, message => {
+        set({scanMessage: message});
+      });
+      scanTimer = setTimeout(() => {
+        if (get().devices.length === 0) {
+          set({scanMessage: String(I18N[get().language].bt.timeout)});
+        }
+        void get().stopScan();
+      }, 12000);
+    } catch (error) {
+      clearScanTimer();
+      set({scanning: false, scanMessage: error instanceof Error ? error.message : '蓝牙搜索失败', connectionState: get().connectedDevice ? 'connected' : 'idle'});
+      throw error;
+    }
+  },
+
+  stopScan: async () => {
+    clearScanTimer();
+    await adapter.stopScan();
+    set({scanning: false, connectionState: get().connectedDevice ? 'connected' : 'idle'});
+  },
+
+  connectDevice: async (device: DeviceInfo) => {
+    clearScanTimer();
+    const connected = await adapter.connect(device.id);
+    set({connectedDevice: connected, connectionState: 'connected'});
+    try {
+      await get().syncTime();
+    } catch {
+      set({syncStatus: 'failed'});
+      setTimeout(() => set({syncStatus: 'idle'}), 2000);
+    }
+  },
+
+  disconnectDevice: async () => {
+    await adapter.disconnect();
+    parser.reset();
+    clearScanTimer();
+    clearSyncTimer();
+    clearResultResetTimer();
+    pendingSync?.reject(new Error('BLE disconnected'));
+    pendingSync = null;
+    set({
+      connectedDevice: null,
+      connectionState: 'idle',
+      progressState: 0x01,
+      progressPercent: 0,
+      latestRawResult: null,
+      latestDisplayValue: '--',
+      latestColor: 'green',
+      syncStatus: 'idle',
+    });
+  },
+
+  syncTime: async () => {
+    const state = get();
+    if (state.connectionState !== 'connected') {
+      throw new Error('connectFirst');
+    }
+    if (state.syncStatus === 'syncing' && pendingSync) {
+      return pendingSync.promise;
+    }
+
+    set({ syncStatus: 'syncing' });
+
+    let resolveSync: () => void = () => {};
+    let rejectSync: (error: Error) => void = () => {};
+    const promise = new Promise<void>((resolve, reject) => {
+      resolveSync = resolve;
+      rejectSync = reject;
+    });
+    pendingSync = {promise, resolve: resolveSync, reject: rejectSync};
+
+    await adapter.write(buildTimeSyncFrame(new Date()));
+
+    clearSyncTimer();
+    syncTimer = setTimeout(() => {
+      if (get().syncStatus === 'syncing') {
+        finishSyncFailed(set, new Error('Time sync timeout'));
+      }
+    }, 3000);
+
+    return promise;
+  },
+
+  changeUnit: (unit: UnitType) => {
+    const latestRawResult = get().latestRawResult;
+    const display = latestRawResult !== null ? buildDisplayResult(latestRawResult, unit) : null;
+    set({
+      unit,
+      latestDisplayValue: display?.valueText ?? '--',
+      latestColor: display?.color ?? 'green'
+    });
+  },
+
+  setLanguage: (language: AppLanguage) => set({language}),
+  clearRecords: async () => { await clearRecordsStorage(); set({records: [], recentRecords: []}); },
+  exportRecords: async () => buildRecordsCsv(get().records),
+}));

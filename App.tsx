@@ -1,118 +1,119 @@
-/**
- * Sample React Native App
- * https://github.com/facebook/react-native
- *
- * @format
- */
-
 import React from 'react';
-import type {PropsWithChildren} from 'react';
-import {
-  SafeAreaView,
-  ScrollView,
-  StatusBar,
-  StyleSheet,
-  Text,
-  useColorScheme,
-  View,
-} from 'react-native';
+import {Pressable, StatusBar, StyleSheet, Text, View} from 'react-native';
+import RecordsScreen from '@/screens/RecordsScreen';
+import SettingsScreen from '@/screens/SettingsScreen';
+import TestScreen from '@/screens/TestScreen';
+import {I18N, useAppStore} from '@/store/useAppStore';
+import {colors} from '@/theme/colors';
 
-import {
-  Colors,
-  DebugInstructions,
-  Header,
-  LearnMoreLinks,
-  ReloadInstructions,
-} from 'react-native/Libraries/NewAppScreen';
+type TabKey = 'Test' | 'Records' | 'Settings';
 
-type SectionProps = PropsWithChildren<{
-  title: string;
-}>;
+export default function App(): React.JSX.Element {
+  const boot = useAppStore(state => state.boot);
+  const language = useAppStore(state => state.language);
+  const [currentTab, setCurrentTab] = React.useState<TabKey>('Test');
+  const t = I18N[language];
 
-function Section({children, title}: SectionProps): React.JSX.Element {
-  const isDarkMode = useColorScheme() === 'dark';
+  React.useEffect(() => {
+    void boot();
+  }, [boot]);
+
   return (
-    <View style={styles.sectionContainer}>
-      <Text
-        style={[
-          styles.sectionTitle,
-          {
-            color: isDarkMode ? Colors.white : Colors.black,
-          },
-        ]}>
-        {title}
-      </Text>
-      <Text
-        style={[
-          styles.sectionDescription,
-          {
-            color: isDarkMode ? Colors.light : Colors.dark,
-          },
-        ]}>
-        {children}
-      </Text>
+    <View style={styles.container}>
+      <StatusBar barStyle="light-content" backgroundColor={colors.statusBar} />
+
+      {currentTab !== 'Test' ? (
+        <>
+          <View style={styles.header}>
+            <Pressable onPress={() => setCurrentTab('Test')} style={styles.headerButton}>
+              <Text style={styles.headerButtonText}>{'<'}</Text>
+            </Pressable>
+            <Text style={styles.headerTitle}>
+              {currentTab === 'Records' ? t.tabs.records : t.tabs.settings}
+            </Text>
+            <View style={styles.headerButton} />
+          </View>
+          {currentTab === 'Records' ? <RecordsScreen /> : <SettingsScreen />}
+        </>
+      ) : (
+        <>
+          <TestScreen onOpenRecords={() => setCurrentTab('Records')} />
+          <Pressable
+            onPress={() => setCurrentTab('Settings')}
+            style={styles.settingsButton}
+            hitSlop={{top: 12, right: 12, bottom: 12, left: 12}}>
+            <View style={styles.settingsIcon}>
+              <View style={[styles.settingsIconLine, styles.settingsIconLineTop]} />
+              <View style={[styles.settingsIconLine, styles.settingsIconLineMiddle]} />
+              <View style={[styles.settingsIconLine, styles.settingsIconLineBottom]} />
+            </View>
+          </Pressable>
+        </>
+      )}
     </View>
   );
 }
 
-function App(): React.JSX.Element {
-  const isDarkMode = useColorScheme() === 'dark';
-
-  const backgroundStyle = {
-    backgroundColor: isDarkMode ? Colors.darker : Colors.lighter,
-  };
-
-  return (
-    <SafeAreaView style={backgroundStyle}>
-      <StatusBar
-        barStyle={isDarkMode ? 'light-content' : 'dark-content'}
-        backgroundColor={backgroundStyle.backgroundColor}
-      />
-      <ScrollView
-        contentInsetAdjustmentBehavior="automatic"
-        style={backgroundStyle}>
-        <Header />
-        <View
-          style={{
-            backgroundColor: isDarkMode ? Colors.black : Colors.white,
-          }}>
-          <Section title="Step One">
-            Edit <Text style={styles.highlight}>App.tsx</Text> to change this
-            screen and then come back to see your edits.
-          </Section>
-          <Section title="See Your Changes">
-            <ReloadInstructions />
-          </Section>
-          <Section title="Debug">
-            <DebugInstructions />
-          </Section>
-          <Section title="Learn More">
-            Read the docs to discover what to do next:
-          </Section>
-          <LearnMoreLinks />
-        </View>
-      </ScrollView>
-    </SafeAreaView>
-  );
-}
-
 const styles = StyleSheet.create({
-  sectionContainer: {
-    marginTop: 32,
-    paddingHorizontal: 24,
+  container: {
+    flex: 1,
+    backgroundColor: colors.bg,
   },
-  sectionTitle: {
+  header: {
+    height: 56,
+    backgroundColor: colors.header,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 8,
+  },
+  headerButton: {
+    width: 48,
+    height: 48,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  headerButtonText: {
+    color: colors.white,
     fontSize: 24,
-    fontWeight: '600',
+    fontWeight: '800',
   },
-  sectionDescription: {
-    marginTop: 8,
+  headerTitle: {
+    color: colors.white,
     fontSize: 18,
-    fontWeight: '400',
+    fontWeight: '800',
   },
-  highlight: {
-    fontWeight: '700',
+  settingsButton: {
+    position: 'absolute',
+    left: 20,
+    bottom: 28,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: colors.card,
+    alignItems: 'center',
+    justifyContent: 'center',
+    elevation: 6,
+  },
+  settingsIcon: {
+    width: 18,
+    height: 16,
+    justifyContent: 'space-between',
+  },
+  settingsIconLine: {
+    height: 2,
+    borderRadius: 1,
+    backgroundColor: colors.text,
+  },
+  settingsIconLineTop: {
+    width: 14,
+    alignSelf: 'flex-start',
+  },
+  settingsIconLineMiddle: {
+    width: 18,
+  },
+  settingsIconLineBottom: {
+    width: 12,
+    alignSelf: 'flex-end',
   },
 });
-
-export default App;
