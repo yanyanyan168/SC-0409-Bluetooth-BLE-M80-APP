@@ -19,6 +19,7 @@ export function getFrameLength(code: number): number | undefined {
 // 设备连接成功后，APP 先把手机当前时间下发给设备。
 export function buildTimeSyncFrame(date: Date): Uint8Array {
   const year = date.getFullYear();
+  // 年份按低字节在前发送，例如 2026 => EA 07，最后 appendCrc 会补 2 字节 CRC。
   return appendCrc([
     0x01,
     year & 0xff,
@@ -45,11 +46,13 @@ export function parseKnownFrame(frame: Uint8Array): ParsedFrame | null {
         second: frame[7],
       } satisfies TimeEchoFrame;
     case 0x04:
+      // 0x04 是实时测试结果，当前协议结果值为小端 16 bit 原始值。
       return {
         code: 0x04,
         rawResult: frame[1] | (frame[2] << 8),
       } satisfies ResultFrame;
     case 0x05:
+      // 0x05 是流程状态：frame[1] 状态，frame[2] 进度百分比，frame[3] 序号。
       return {
         code: 0x05,
         state: frame[1] as ProgressFrame['state'],

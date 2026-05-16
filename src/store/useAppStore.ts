@@ -45,9 +45,9 @@ interface AppState {
   scanMessage: string | null;
   connectedDevice: DeviceInfo | null;
   connectionState: 'idle' | 'scanning' | 'connected';
-  progressState: ProgressStateCode;
-  progressPercent: number;
-  latestRawResult: number | null;
+  progressState: ProgressStateCode; // 设备 0x05 状态值：0x01 等待、0x02 吹气中、0x03 分析中、0x04 失败、0x05 完成
+  progressPercent: number; // 设备 0x05 上报的吹气进度百分比
+  latestRawResult: number | null; // 最近一次 0x04 测试结果；为空时圆环显示进度
   latestDisplayValue: string;
   latestColor: ResultColor;
   records: LocalRecord[];
@@ -81,6 +81,7 @@ async function ensureBlePermissions(): Promise<boolean> {
   }
 
   if (Platform.Version >= 31) {
+    // Android 12+ 蓝牙扫描/连接是独立权限；部分国产 ROM 仍要求定位权限同时存在。
     const permissions = [
       PermissionsAndroid.PERMISSIONS.BLUETOOTH_SCAN,
       PermissionsAndroid.PERMISSIONS.BLUETOOTH_CONNECT,
@@ -118,6 +119,7 @@ function clearResultResetTimer(): void {
 }
 
 function resetTestDisplay(set: (partial: Partial<AppState>) => void): void {
+  // 一轮测试结束后回到准备态，避免旧结果挡住下一轮 0x02 进度。
   clearResultResetTimer();
   set({
     progressState: 0x01,
@@ -129,6 +131,7 @@ function resetTestDisplay(set: (partial: Partial<AppState>) => void): void {
 }
 
 function finishSyncSuccess(set: (partial: Partial<AppState>) => void): void {
+  // 只有解析器已经校验 CRC 且收到 0x01 回显，才认为同步时间成功。
   clearSyncTimer();
   pendingSync?.resolve();
   pendingSync = null;
@@ -137,6 +140,7 @@ function finishSyncSuccess(set: (partial: Partial<AppState>) => void): void {
 }
 
 function finishSyncFailed(set: (partial: Partial<AppState>) => void, error: Error): void {
+  // 同步失败只更新状态，不主动断开蓝牙，避免影响已建立的连接。
   clearSyncTimer();
   pendingSync?.reject(error);
   pendingSync = null;
@@ -145,6 +149,7 @@ function finishSyncFailed(set: (partial: Partial<AppState>) => void, error: Erro
 }
 
 function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => void): (chunk: Uint8Array) => void {
+  // 所有 BLE notify 字节都会进这里：先由 FrameParser 处理粘包/半包，再按功能码更新 UI。
   return (chunk: Uint8Array) => {
     const frames = parser.push(chunk);
     frames.forEach(frame => {
@@ -155,6 +160,7 @@ function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => 
 
       // 0x05 进度状态
       if (frame.code === 0x05) {
+        // 新状态到来说明可能进入下一轮测试，先清掉上一轮结果显示。
         clearResultResetTimer();
         set({
           progressState: frame.state,
@@ -210,6 +216,7 @@ function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => 
         });
 
         clearResultResetTimer();
+        // 结果保留 3 秒后自动回准备态，确保下一轮进度能从 0 开始显示。
         resultResetTimer = setTimeout(() => {
           resetTestDisplay(set);
         }, 3000);
@@ -236,6 +243,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   syncStatus: 'idle',
 
   boot: async () => {
+    // App 启动入口：加载持久化记录，并把 BLE 接收/断开回调绑定到全局 store。
     const records = await loadRecords();
     set({records});
     const receiver = bindReceiver(get, partial => set(partial));
@@ -262,6 +270,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   },
 
   startScan: async () => {
+    // 扫描只负责找设备；真正的名称过滤在回调里做，避免底层依赖广播服务 UUID。
     clearScanTimer();
     const granted = await ensureBlePermissions();
     if (!granted) {
@@ -277,10 +286,13 @@ export const useAppStore = create<AppState>((set, get) => ({
         const current = get().devices;
         if (current.some(item => item.id === device.id)) return;
         set({devices: [...current, {...device, name: displayName}], scanMessage: null});
+        // 真机只需要看到目标设备即可操作，命中后立即停扫，避免弹窗继续转圈。
+        void get().stopScan();
       }, message => {
         set({scanMessage: message});
       });
       scanTimer = setTimeout(() => {
+        // 防止搜索弹窗无限转圈：12 秒没扫到就停止，并给用户明确提示。
         if (get().devices.length === 0) {
           set({scanMessage: String(I18N[get().language].bt.timeout)});
         }
@@ -304,6 +316,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     const connected = await adapter.connect(device.id);
     set({connectedDevice: connected, connectionState: 'connected'});
     try {
+      // 每次连接成功都自动同步一次手机当前时间，失败也不影响蓝牙连接。
       await get().syncTime();
     } catch {
       set({syncStatus: 'failed'});
@@ -337,6 +350,7 @@ export const useAppStore = create<AppState>((set, get) => ({
       throw new Error('connectFirst');
     }
     if (state.syncStatus === 'syncing' && pendingSync) {
+      // 同步中禁止重复发送 0x01，直接复用当前等待中的 Promise。
       return pendingSync.promise;
     }
 
@@ -350,6 +364,7 @@ export const useAppStore = create<AppState>((set, get) => ({
     });
     pendingSync = {promise, resolve: resolveSync, reject: rejectSync};
 
+    // 发送 0x01 配置设备时间帧，等待设备合法 0x01 回显。
     await adapter.write(buildTimeSyncFrame(new Date()));
 
     clearSyncTimer();

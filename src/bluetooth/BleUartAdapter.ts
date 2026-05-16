@@ -1,9 +1,10 @@
-import {Buffer} from 'buffer';
+﻿import {Buffer} from 'buffer';
 import {BleManager, Device, Subscription} from 'react-native-ble-plx';
 import type {DeviceInfo} from '@/types';
 import type {BleUartProfile, BluetoothAdapter} from '@/bluetooth/types';
 
 function toBaseUuid(shortUuid: string): string {
+  // 固件给的是 16 bit UUID，这里统一展开成 BLE 标准 128 bit UUID。
   return `0000${shortUuid.toUpperCase()}-0000-1000-8000-00805F9B34FB`;
 }
 
@@ -17,6 +18,8 @@ function bytesToBase64(data: Uint8Array): string {
 
 export class BleUartAdapter implements BluetoothAdapter {
   private readonly manager = new BleManager();
+  // 固件真实 GATT：FD00 服务，FD01 读，FD02 写，FD03 通知。
+  // 当前业务只需要 FD02 写命令、FD03 收回包，FD01 先登记备用。
   private readonly profile: BleUartProfile = {
     serviceUuid: toBaseUuid('FD00'),
     readCharacteristicUuid: toBaseUuid('FD01'),
@@ -33,13 +36,14 @@ export class BleUartAdapter implements BluetoothAdapter {
   async startScan(onDevice: (device: DeviceInfo) => void, onError?: (message: string) => void): Promise<void> {
     await this.stopScan();
 
+    // 手机蓝牙未打开时，直接把友好提示交给 UI 层显示。
     const state = await this.manager.state();
     if (state !== 'PoweredOn') {
       onError?.('请确认手机蓝牙已开启');
       throw new Error('Bluetooth is not powered on');
     }
 
-    // Some UART modules do not advertise FD00, so scan broadly and let the store filter by name.
+    // 固件广播里不一定带 FD00 服务 UUID，所以这里广泛扫描，再由 store 按 M80/M90/D9000 名称过滤。
     this.manager.startDeviceScan(null, {allowDuplicates: false}, (error, device) => {
       if (error) {
         onError?.(error.message || '蓝牙搜索失败');
@@ -66,9 +70,11 @@ export class BleUartAdapter implements BluetoothAdapter {
     await this.stopScan();
     await this.disconnect();
 
+    // 连接后必须先发现服务/特征值，否则后续 monitor/write 可能找不到 FD02/FD03。
     const device = await this.manager.connectToDevice(deviceId, {autoConnect: false});
     await device.discoverAllServicesAndCharacteristics();
 
+    // 监听 FD03：设备所有协议回包都会通过 notify 推给 APP。
     this.notifySubscription = device.monitorCharacteristicForService(
       this.profile.serviceUuid,
       this.profile.notifyCharacteristicUuid,
@@ -113,12 +119,14 @@ export class BleUartAdapter implements BluetoothAdapter {
     const payload = bytesToBase64(data);
 
     try {
+      // 固件 FD02 支持 WRITE，优先使用带响应写，便于 Android BLE 栈确认写入。
       await this.connectedDevice.writeCharacteristicWithResponseForService(
         this.profile.serviceUuid,
         this.profile.writeCharacteristicUuid,
         payload,
       );
     } catch {
+      // 兼容少数 BLE 栈/固件声明差异：带响应写失败时再尝试无响应写。
       await this.connectedDevice.writeCharacteristicWithoutResponseForService(
         this.profile.serviceUuid,
         this.profile.writeCharacteristicUuid,

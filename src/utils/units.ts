@@ -5,6 +5,7 @@ function formatFixed(value: number, digits: number): string {
 }
 
 export function getResultColor(rawResult: number, unit: UnitType): ResultColor {
+  // 颜色阈值按当前产品需求配置；如果法规/客户要求变化，优先改这里。
   switch (unit) {
     case 'mg/100mL':
       if (rawResult >= 80) {
@@ -44,6 +45,7 @@ export function getResultColor(rawResult: number, unit: UnitType): ResultColor {
 }
 
 export function formatResult(rawResult: number, unit: UnitType): string {
+  // 设备原始结果统一从这里换算成当前显示单位，页面不要各自写换算公式。
   switch (unit) {
     case 'mg/100mL':
       return String(rawResult);
@@ -59,6 +61,7 @@ export function formatResult(rawResult: number, unit: UnitType): string {
 }
 
 export function buildDisplayResult(rawResult: number, unit: UnitType): DisplayResult {
+  // 同时返回显示文本和颜色，方便记录保存时固定住当次显示效果。
   return {
     unit,
     valueText: formatResult(rawResult, unit),

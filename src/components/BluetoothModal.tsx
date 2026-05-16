@@ -24,9 +24,11 @@ export default function BluetoothModal({visible, onClose}: BluetoothModalProps) 
 
   useEffect(() => {
     if (visible) {
+      // 已连接时打开弹窗只显示“点击断开”，不再触发搜索，避免误导用户。
       if (connectedDevice) {
         void stopScan();
       } else {
+        // 未连接时打开弹窗自动开始搜索支持的设备。
         void startScan().catch(() => {});
       }
     } else {
@@ -44,6 +46,7 @@ export default function BluetoothModal({visible, onClose}: BluetoothModalProps) 
           {connectedDevice && (
             <Pressable
               onPress={() => {
+                // 点击已连接横条：直接断开并关闭弹窗，主页会回到未连接状态。
                 void disconnectDevice().finally(onClose);
               }}
               style={({pressed}) => [styles.connectedBanner, pressed && {opacity: 0.75}]}
@@ -61,6 +64,7 @@ export default function BluetoothModal({visible, onClose}: BluetoothModalProps) 
               renderItem={({item}) => (
                 <Pressable
                   onPress={() => {
+                    // 点击设备后才真正连接；连接成功会在 store 里自动同步一次时间。
                     setConnectingId(item.id);
                     void connectDevice(item)
                       .then(onClose)

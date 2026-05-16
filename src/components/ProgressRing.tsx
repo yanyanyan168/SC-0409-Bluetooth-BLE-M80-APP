@@ -42,6 +42,7 @@ export default function ProgressRing({
   const safeProgress = typeof progress === 'number' && Number.isFinite(progress) ? progress : 0;
   const clampedProgress = Math.max(0, Math.min(100, safeProgress));
 
+  // 圆环显示优先级：有 0x04 结果时显示结果；否则按 0x05 状态显示进度。
   const displayProgress = getDisplayProgress(status, clampedProgress, hasResult);
 
   const progressLength = arcLength * (displayProgress / 100);
@@ -109,6 +110,7 @@ export default function ProgressRing({
 
 function getDisplayProgress(status: number, progress: number, hasResult: boolean): number {
   if (hasResult) return 100;
+  // 这里严格对应设备 0x05 状态表，避免 APP 自己猜测流程。
   switch (status) {
     case 0x01: return 0;
     case 0x02: return progress;
@@ -150,6 +152,7 @@ function getStatusLabel(
     return statusTextMap.zh.disconnected;
   }
   if (hasResult) return text.completed;
+  // 圈内底部状态文案：只做状态提示，不提前诱导用户吹气。
   switch (status) {
     case 0x01: return text.ready;
     case 0x02: return text.blowing;

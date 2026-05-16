@@ -46,6 +46,7 @@ export default function TestScreen({onOpenRecords}: TestScreenProps): React.JSX.
 
   // 渲染单条记录
   const renderRecordItem = ({item}: any) => {
+    // 主页最近记录只展示 0x04 实时测试结果，不主动查询设备历史。
     const val = formatResult(item.rawResult, unit);
     const colorType = getResultColor(item.rawResult, unit);
     const hex = colorType === 'red' ? colors.red : colorType === 'yellow' ? colors.yellow : colors.green;
@@ -69,6 +70,7 @@ export default function TestScreen({onOpenRecords}: TestScreenProps): React.JSX.
           <Text numberOfLines={1} style={styles.headerTitle}>{String(t.appName)}</Text>
         </View>
         <Pressable
+          // 右上角蓝牙状态入口：打开设备弹窗，不跳转到连接页。
           onPress={() => setBtModalVisible(true)}
           style={styles.btStatus}
           hitSlop={{top: 10, bottom: 10, left: 10, right: 10}}
@@ -83,6 +85,7 @@ export default function TestScreen({onOpenRecords}: TestScreenProps): React.JSX.
       <View style={styles.centerArea}>
         <View style={styles.glassCard}>
           <ProgressRing
+            // 圆环只接收已经整理好的状态和结果，具体协议处理在 useAppStore 里。
             status={progressState}
             progress={progressPercent}
             rawResult={latestRawResult}
@@ -119,6 +122,7 @@ export default function TestScreen({onOpenRecords}: TestScreenProps): React.JSX.
       />
 
       <Pressable
+        // 手动同步时间：未连接时弹提示，已连接时发送 0x01 时间同步帧。
         onPress={() => void handleSyncTime()}
         disabled={syncStatus === 'syncing'}
         style={({pressed}) => [

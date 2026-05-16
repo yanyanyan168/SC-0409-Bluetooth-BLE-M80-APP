@@ -9,8 +9,10 @@ import {colors} from '@/theme/colors';
 type TabKey = 'Test' | 'Records' | 'Settings';
 
 export default function App(): React.JSX.Element {
+  // App 启动时只做一次全局初始化：加载历史记录、绑定 BLE 接收回调。
   const boot = useAppStore(state => state.boot);
   const language = useAppStore(state => state.language);
+  // 这里保留“内部页面切换”结构，不使用底部 Tab 菜单，主页只露出左下角设置入口。
   const [currentTab, setCurrentTab] = React.useState<TabKey>('Test');
   const t = I18N[language];
 
@@ -24,6 +26,7 @@ export default function App(): React.JSX.Element {
 
       {currentTab !== 'Test' ? (
         <>
+          {/* 记录页/设置页共用顶部返回栏，点击左侧返回主页。 */}
           <View style={styles.header}>
             <Pressable onPress={() => setCurrentTab('Test')} style={styles.headerButton}>
               <Text style={styles.headerButtonText}>{'<'}</Text>
@@ -38,6 +41,7 @@ export default function App(): React.JSX.Element {
       ) : (
         <>
           <TestScreen onOpenRecords={() => setCurrentTab('Records')} />
+          {/* 左下角设置入口：只切到现有 SettingsScreen，不做新的 Modal。 */}
           <Pressable
             onPress={() => setCurrentTab('Settings')}
             style={styles.settingsButton}
