@@ -110,8 +110,9 @@ export default function ProgressRing({
 
 function getDisplayProgress(status: number, progress: number, hasResult: boolean): number {
   if (hasResult) return 100;
-  // 这里严格对应设备 0x05 状态表，避免 APP 自己猜测流程。
+  // 0x00 是 APP 自己的空闲态；0x01 开始才是设备发来的“请吹气”状态。
   switch (status) {
+    case 0x00: return 0;
     case 0x01: return 0;
     case 0x02: return progress;
     case 0x03: return 100;
@@ -124,19 +125,21 @@ function getDisplayProgress(status: number, progress: number, hasResult: boolean
 const statusTextMap = {
   zh: {
     completed: '测试完成',
-    ready: '等待吹气',
+    idle: '等待吹气',
+    prompt: '请吹气',
     blowing: '吹气中',
     analyzing: '分析中',
-    failed: '吹气不足/失败',
+    failed: '吹气失败',
     waitingResult: '测试完成',
     disconnected: '未连接',
   },
   en: {
     completed: 'Completed',
-    ready: 'Ready',
+    idle: 'Waiting',
+    prompt: 'Please blow',
     blowing: 'Blowing',
     analyzing: 'Analyzing',
-    failed: 'Insufficient / failed',
+    failed: 'Blow failed',
     waitingResult: 'Completed',
     disconnected: 'Disconnected',
   },
@@ -152,9 +155,10 @@ function getStatusLabel(
     return statusTextMap.zh.disconnected;
   }
   if (hasResult) return text.completed;
-  // 圈内底部状态文案：只做状态提示，不提前诱导用户吹气。
+  // 圈内底部状态文案：0x00 等待设备准备，0x01 才提示用户吹气，避免过早诱导无效吹气。
   switch (status) {
-    case 0x01: return text.ready;
+    case 0x00: return text.idle;
+    case 0x01: return text.prompt;
     case 0x02: return text.blowing;
     case 0x03: return text.analyzing;
     case 0x04: return text.failed;

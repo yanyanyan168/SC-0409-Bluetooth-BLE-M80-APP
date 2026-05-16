@@ -7,7 +7,7 @@ import {buildTimeSyncFrame} from '@/protocol/frames';
 import {isAllowedDeviceName} from '@/constants/devices';
 import {buildDisplayResult} from '@/utils/units';
 import {buildRecordsCsv, clearRecordsStorage, loadRecords, saveRecords} from '@/services/recordService';
-import type {DeviceInfo, LocalRecord, ProgressStateCode, ResultColor, TestRecord, UnitType} from '@/types';
+import type {DeviceInfo, DisplayStateCode, LocalRecord, ResultColor, TestRecord, UnitType} from '@/types';
 
 const adapter = new BleUartAdapter();
 const parser = new FrameParser();
@@ -45,7 +45,7 @@ interface AppState {
   scanMessage: string | null;
   connectedDevice: DeviceInfo | null;
   connectionState: 'idle' | 'scanning' | 'connected';
-  progressState: ProgressStateCode; // 设备 0x05 状态值：0x01 等待、0x02 吹气中、0x03 分析中、0x04 失败、0x05 完成
+  progressState: DisplayStateCode; // APP 显示态：0x00 等待；设备 0x05 状态：0x01 请吹气、0x02 吹气中、0x03 分析中、0x04 失败、0x05 完成
   progressPercent: number; // 设备 0x05 上报的吹气进度百分比
   latestRawResult: number | null; // 最近一次 0x04 测试结果；为空时圆环显示进度
   latestDisplayValue: string;
@@ -69,6 +69,9 @@ interface AppState {
 let syncTimer: NodeJS.Timeout | null = null;
 let scanTimer: NodeJS.Timeout | null = null;
 let resultResetTimer: NodeJS.Timeout | null = null;
+let stateTimeoutTimer: NodeJS.Timeout | null = null;
+let analyzingStartedAt = 0;
+let hasShownAnalyzingInCycle = false;
 let pendingSync: {
   promise: Promise<void>;
   resolve: () => void;
@@ -118,16 +121,34 @@ function clearResultResetTimer(): void {
   }
 }
 
+function clearStateTimeoutTimer(): void {
+  if (stateTimeoutTimer) {
+    clearTimeout(stateTimeoutTimer);
+    stateTimeoutTimer = null;
+  }
+}
+
 function resetTestDisplay(set: (partial: Partial<AppState>) => void): void {
   // 一轮测试结束后回到准备态，避免旧结果挡住下一轮 0x02 进度。
   clearResultResetTimer();
+  clearStateTimeoutTimer();
+  analyzingStartedAt = 0;
+  hasShownAnalyzingInCycle = false;
   set({
-    progressState: 0x01,
+    progressState: 0x00,
     progressPercent: 0,
     latestRawResult: null,
     latestDisplayValue: '--',
     latestColor: 'green',
   });
+}
+
+function scheduleStateTimeout(set: (partial: Partial<AppState>) => void): void {
+  // 收到本轮 0x05/0x01 后，如果任一状态卡住 1 分钟，就自动回到“等待吹气”。
+  clearStateTimeoutTimer();
+  stateTimeoutTimer = setTimeout(() => {
+    resetTestDisplay(set);
+  }, 60000);
 }
 
 function finishSyncSuccess(set: (partial: Partial<AppState>) => void): void {
@@ -162,25 +183,50 @@ function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => 
       if (frame.code === 0x05) {
         // 新状态到来说明可能进入下一轮测试，先清掉上一轮结果显示。
         clearResultResetTimer();
+        clearStateTimeoutTimer();
+        if (frame.state === 0x01) {
+          // 新一轮准备开始，清掉上一轮的分析标记，保证下一次 100% 仍可进入“分析中”。
+          analyzingStartedAt = 0;
+          hasShownAnalyzingInCycle = false;
+        }
+        if (frame.state === 0x03) {
+          analyzingStartedAt = Date.now();
+          hasShownAnalyzingInCycle = true;
+        }
+
+        const isTerminalState = frame.state === 0x04 || frame.state === 0x05;
+        const shouldFillAnalyzing = frame.percent >= 100 && !isTerminalState && !hasShownAnalyzingInCycle;
+        if (shouldFillAnalyzing) {
+          // 设备进度到 100% 代表吹气结束；若固件没有单独上报 0x03，这里只在 100% 节点补“分析中”。
+          analyzingStartedAt = Date.now();
+          hasShownAnalyzingInCycle = true;
+        }
+
         set({
-          progressState: frame.state,
+          progressState: shouldFillAnalyzing ? 0x03 : frame.state,
           progressPercent: frame.state === 0x01 ? 0 : frame.percent,
           latestRawResult: null,
           latestDisplayValue: '--',
           latestColor: 'green',
         });
+        if (frame.state !== 0x05) {
+          scheduleStateTimeout(set);
+        }
       }
 
       // 0x04 测试结果
       if (frame.code === 0x04) {
         const state = get();
         const now = Date.now();
-
-        // 去重：同值且 1500ms 内只记录一次
         const last = state.recentRecords[0];
+
+        // 重复结果帧直接忽略，避免已经完成后又被拉回“分析中”。
         if (last && last.rawResult === frame.rawResult && (now - last.timestamp) < 1500) {
           return;
         }
+
+        clearResultResetTimer();
+        clearStateTimeoutTimer();
 
         const newRecord: TestRecord = {
           id: `${now}`,
@@ -215,7 +261,6 @@ function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => 
           records: nextFull
         });
 
-        clearResultResetTimer();
         // 结果保留 3 秒后自动回准备态，确保下一轮进度能从 0 开始显示。
         resultResetTimer = setTimeout(() => {
           resetTestDisplay(set);
@@ -233,7 +278,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   scanMessage: null,
   connectedDevice: null,
   connectionState: 'idle',
-  progressState: 0x01,
+  progressState: 0x00,
   progressPercent: 0,
   latestRawResult: null,
   latestDisplayValue: '--',
@@ -252,6 +297,9 @@ export const useAppStore = create<AppState>((set, get) => ({
       parser.reset();
       clearSyncTimer();
       clearResultResetTimer();
+      clearStateTimeoutTimer();
+      analyzingStartedAt = 0;
+      hasShownAnalyzingInCycle = false;
       pendingSync?.reject(new Error('BLE disconnected'));
       pendingSync = null;
       set({
@@ -259,7 +307,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         connectionState: 'idle',
         scanning: false,
         scanMessage: null,
-        progressState: 0x01,
+        progressState: 0x00,
         progressPercent: 0,
         latestRawResult: null,
         latestDisplayValue: '--',
@@ -330,12 +378,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     clearScanTimer();
     clearSyncTimer();
     clearResultResetTimer();
+    clearStateTimeoutTimer();
+    analyzingStartedAt = 0;
+    hasShownAnalyzingInCycle = false;
     pendingSync?.reject(new Error('BLE disconnected'));
     pendingSync = null;
     set({
       connectedDevice: null,
       connectionState: 'idle',
-      progressState: 0x01,
+      progressState: 0x00,
       progressPercent: 0,
       latestRawResult: null,
       latestDisplayValue: '--',

@@ -1,6 +1,8 @@
 ﻿export type UnitType = 'mg/100mL' | '%BAC' | 'mg/L' | 'g/L';
 export type ResultColor = 'green' | 'yellow' | 'red';
 export type ProgressStateCode = 0x01 | 0x02 | 0x03 | 0x04 | 0x05;
+// APP 显示态额外增加 0x00：表示还没收到本轮 0x05/0x01，界面停在“等待吹气”。
+export type DisplayStateCode = 0x00 | ProgressStateCode;
 
 export interface DeviceInfo {
   id: string;
