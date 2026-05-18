@@ -152,6 +152,11 @@ function scheduleStateTimeout(set: (partial: Partial<AppState>) => void): void {
   }, 60000);
 }
 
+function sortBySignalStrength(devices: DeviceInfo[]): DeviceInfo[] {
+  // RSSI 越接近 0 信号越强；没有 RSSI 的设备排到后面。
+  return [...devices].sort((a, b) => (b.rssi ?? -999) - (a.rssi ?? -999));
+}
+
 function finishSyncSuccess(set: (partial: Partial<AppState>) => void): void {
   // 只有解析器已经校验 CRC 且收到 0x01 回显，才认为同步时间成功。
   clearSyncTimer();
@@ -182,6 +187,12 @@ function bindReceiver(get: () => AppState, set: (partial: Partial<AppState>) => 
 
       // 0x05 进度状态
       if (frame.code === 0x05) {
+        const currentState = get();
+        if (currentState.latestRawResult !== null && frame.state !== 0x01) {
+          // 设备偶发迟到状态帧时，不允许覆盖刚显示出的 0x04 测试结果。
+          return;
+        }
+
         // 新状态到来说明可能进入下一轮测试，先清掉上一轮结果显示。
         clearResultResetTimer();
         clearStateTimeoutTimer();
@@ -340,7 +351,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         if (isAllowedDeviceName(displayName) || isAllowedDeviceName(device.localName)) {
           const current = get().devices;
           if (current.some(item => item.id === device.id)) return;
-          set({devices: [...current, normalizedDevice], scanMessage: null});
+          set({devices: sortBySignalStrength([...current, normalizedDevice]), scanMessage: null});
           // 命中目标后继续短暂搜索，让用户能看到列表稳定刷新；3 秒后自动停扫。
           clearScanTimer();
           scanTimer = setTimeout(() => {
@@ -352,7 +363,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         const currentNearby = get().nearbyDevices;
         if (currentNearby.some(item => item.id === device.id)) return;
         // 其它设备只展示少量，帮助用户确认“手机正在扫描”，避免列表被耳机/手环刷屏。
-        set({nearbyDevices: [...currentNearby, normalizedDevice].slice(0, 5)});
+        set({nearbyDevices: sortBySignalStrength([...currentNearby, normalizedDevice]).slice(0, 5)});
       }, message => {
         set({scanMessage: message});
       });
